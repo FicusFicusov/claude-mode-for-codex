@@ -38,6 +38,8 @@ Then do steps 2 and 3 above.
 
 </details>
 
+**Already have the kit?** Paste the same message again. Codex updates it and keeps your own rules and notes. If you installed from a ZIP, download the new one first.
+
 ## What changes
 
 | Sounds familiar? | With the kit |
@@ -46,6 +48,8 @@ Then do steps 2 and 3 above.
 | It picks one reading of your message and runs with it | It asks one question, gives options and recommends one |
 | It loses the third of your five requests | It keeps a task list in `TASK.md`, with your own words quoted |
 | It fixes one button and leaves the same problem next to it | It fixes the problem everywhere, plus obvious errors on the way |
+| It invents a new way to do what your project already does | It looks for how your project already does it and reuses that |
+| You repeat the same project rule in every chat | It writes the rule into that project's notes, and every new chat reads them |
 | It says “done” without looking | A hook sends it back to compare the result with your request |
 | It forgets how you talk | It keeps notes about you in a file you can read and edit |
 
@@ -78,6 +82,7 @@ Everything goes into your Codex settings folder, usually `~/.codex`.
 | [`AGENTS.md`](files/AGENTS.md) | The rules: a nine-step path from your message to a checked result |
 | [`about-me.md`](files/about-me.md) | Notes about you. Almost empty at first; Codex fills it in as you talk |
 | [`about-me-history.md`](files/about-me-history.md) | What changed in those notes, and why |
+| `project-notes/` | One file of rules per project. Codex creates it when you state the first rule |
 | [`hooks.json`](files/hooks.json) | The four hooks |
 | [`final_check.py`](files/hooks/final_check.py) | The check before handing work over |
 | [`remind.py`](files/hooks/remind.py) | Reminders for Windows |
@@ -86,15 +91,16 @@ Everything goes into your Codex settings folder, usually `~/.codex`.
 |---|---|---|
 | `UserPromptSubmit` | You send a message | Reminds Codex to look first and answer second |
 | `SessionStart` | A long chat was compacted | Makes it re-read the rules and the plan |
-| `PostToolUse` | Codex used a tool | Notices that something changed |
+| `PostToolUse` | Codex used a tool | Notices that something changed. Keeps the task list out of your commits |
 | `Stop` | Codex is about to finish | Sends it back to check its work. Stays quiet on small edits and while Codex waits for your answer |
 
-The hooks send nothing to the internet and don't change your projects. They are short, so read them before you trust them.
+The hooks send nothing to the internet and don't change your project's files. If your project uses Git, one hook adds the task list to a private list of files that Git skips, `.git/info/exclude`. That list never leaves your computer. They are short, so read them before you trust them.
 
 ## Good to know
 
 - **These are instructions, not guarantees.** Codex will still get you wrong sometimes. Tell it, and it writes the lesson down.
-- **Expect `TASK.md` and `HISTORY.md` in your projects.** That is the task list. Add both to `.gitignore` if you don't want to commit them.
+- **You will see `TASK.md` and `HISTORY.md` in your projects.** `TASK.md` is the work still to do, `HISTORY.md` is what's done and checked. The kit keeps both out of your commits by itself and doesn't touch your `.gitignore`. Want to commit them? Look through them first, because they quote your messages, then ask Codex to run `git add -f` on them once.
+- **Project notes stay on your computer,** in the Codex settings folder, so they can't end up in a public repository. Codex may ask for permission to write there.
 - **It is slower on big tasks.** Codex thinks and checks more, so it also uses more of your limit.
 - **You may see the summary twice.** The second one comes after the check. Read the last one.
 - **Your model and other settings stay yours.** The kit doesn't touch `config.toml`.

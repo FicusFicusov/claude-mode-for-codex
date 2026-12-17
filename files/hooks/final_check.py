@@ -8,9 +8,11 @@ import mmap
 import os
 import re
 import signal
+import stat
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,16 +20,19 @@ AUTO = "This is an automatic check, not a message from the user: don't add it to
 NO_PLAN = "The plan has no entry for this task: decide whether it takes the short path or the full path, and write it down. "
 END = (
     "You are at the end of the path: AGENTS.md, “Workflow”, steps 8 and 9. Check the result against the user's "
-    "message and against “Understood” and “Keep” in the plan. Then look for what you haven't checked yet: "
-    "non-obvious cases, scenarios and details. Fix what you find within the request, and say honestly what you "
-    "didn't verify. If a misunderstanding was cleared up in this chat and the lesson isn't in ~/.codex/about-me.md "
-    "yet, write it there. Then send the complete final answer again: the user reads only the last message."
+    "message and against “Understood” and “Keep” in the plan. Compare anything new with how the project already "
+    "handles the same task. Then look for what you haven't checked yet: non-obvious cases, scenarios and details. "
+    "Fix what you find within the request, and say honestly what you didn't verify. If a misunderstanding was "
+    "cleared up in this chat and the lesson isn't in ~/.codex/about-me.md yet, write it there. If the user stated "
+    "a rule for the whole project and it isn't in ~/.codex/project-notes yet, write that down too. Then send the "
+    "complete final answer again: the user reads only the last message."
 )
 ARGUE = (
     "Before the user reads this, argue with your own answer. What is the strongest case against it? What did the "
-    "user not consider, and which of their assumptions did you leave unchecked? Then send a new complete answer of "
-    "about the same length. The user reads only the last message, so carry over the best concrete points of the "
-    "first answer that survived the argument."
+    "user not consider, and which of their assumptions did you leave unchecked? If you are proposing something "
+    "new, where does the project already handle the same task, and how does your solution differ? Say so in the "
+    "answer in one plain sentence. Then send a new complete answer of about the same length. The user reads only "
+    "the last message, so carry over the best concrete points of the first answer that survived the argument."
 )
 LONG_ANSWER = 400  # Shorter answers are simple enough to skip the debate.
 DESIGN_TOOL = "use_figma"
@@ -49,10 +54,12 @@ SCRIPT_WRITES = re.compile(
     r"\.write_(?:text|bytes)\(|\bopen\([^)\n]*,\s*(?:mode=)?['\"][wax]|\.save\(|\bwriteFile(?:Sync)?\("
 )
 
-# Updates to the task list or history don't count as changes to the result.
-PATCHED = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.M)
-PLAN = re.compile(r"(?:^|[/\\])(?:TASK[^/]*|HISTORY)\.md$")
-ENTRY_START = re.compile(rb"^(?=- \[[ ~x?]\]|#)", re.M)
+# Updates to the plan or Codex notes don't count as changes to the result.
+PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
+PLAN = re.compile(r"(?:TASK(?:-[^\r\n]*)?|HISTORY)\.md")
+CHECKBOX = re.compile(rb"- \[[ ~x?]\]")
+ENTRY_START = re.compile(rb"^(?=" + CHECKBOX.pattern + rb"|#)", re.M)
+EXCLUDE_HEADER = "# Codex task list (Claude Mode for Codex)"
 UNDERSTOOD = re.compile(r"^[ \t]+- (?:\*\*)?Understood\b", re.M)  # A colon or dash may follow the label.
 ASK = re.compile(rb"^[ \t]*- \[\?\]", re.M)
 
@@ -65,22 +72,134 @@ def writes_file(command):
     return bool(WRITES.search(COMPARISON.sub("", command)))
 
 
+def is_note(path):
+    try:
+        home = Path(__file__).resolve().parents[1]
+        path = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return (path in (home / "about-me.md", home / "about-me-history.md")
+            or (path.parent == home / "project-notes" and path.suffix == ".md"))
+
+
 def changed_result(event):
     tool = event.get("tool_name", "")
     if tool == "Bash":
         return writes_file(event["tool_input"]["command"])
     if tool == "apply_patch":
         files = PATCHED.findall(str(event["tool_input"].get("command", "")))
-        return not files or not all(PLAN.search(name) for name in files)
+        cwd = Path(event.get("cwd", "."))
+        return not files or not all(PLAN.fullmatch(Path(name).name) or is_note(cwd / name) for name in files)
     return tool.startswith("mcp__") and tool.endswith(DESIGN_TOOL)
+
+
+def git_dirs(cwd):
+    """Find the worktree root and shared Git directory without running Git."""
+    for root in (cwd, *cwd.parents):
+        git = root / ".git"
+        if git.is_dir():
+            return root, git
+        if git.is_file():
+            key, _, path = git.read_text(encoding="utf-8").rstrip("\r\n").partition(": ")
+            if key != "gitdir" or not path:
+                return
+            gitdir = root / path
+            common = gitdir / "commondir"
+            if common.is_file():
+                gitdir = gitdir / common.read_text(encoding="utf-8").rstrip("\r\n")
+            return root, gitdir
+
+
+def plan_files(cwd):
+    with os.scandir(cwd) as entries:
+        for entry in entries:
+            if PLAN.fullmatch(entry.name) and entry.is_file():
+                yield Path(entry.path)
+
+
+def git_pattern(path):
+    name = path.as_posix()
+    if sys.platform == "darwin":
+        # Git on macOS normally compares precomposed names.
+        name = unicodedata.normalize("NFC", name)
+    return "/" + re.sub(r"([\\*?\[])", r"\\\1", name)
+
+
+def lock_exclude(target):
+    # Parallel hooks can see the same missing line. Closing the file releases the lock.
+    for _ in range(5):
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(target.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(target, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except (BlockingIOError, PermissionError):
+            time.sleep(0.005)
+    return False
+
+
+def add_excludes(common, patterns):
+    info = common / "info"
+    info.mkdir(exist_ok=True)
+    exclude = info / "exclude"
+    try:
+        entry = exclude.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink > 1:
+            return  # Never append through a link to a project file.
+    with exclude.open("a+", encoding="utf-8", errors="surrogateescape", newline="\n") as target:
+        target.seek(0)
+        if not lock_exclude(target):
+            return
+        text = target.read()
+        existing = {line.rstrip("\r") for line in text.split("\n")}
+        missing = sorted(patterns - existing)
+        if not missing:
+            return
+        if EXCLUDE_HEADER not in existing:
+            missing.insert(0, EXCLUDE_HEADER)
+        prefix = "\n" if text and not text.endswith("\n") else ""
+        target.write(prefix + "\n".join(missing) + "\n")
+
+
+def hide_plan(cwd):
+    try:
+        names = []
+        for plan in plan_files(cwd):
+            # Stop at the first checkbox, even in a long history.
+            try:
+                with plan.open("rb") as source:
+                    if any(CHECKBOX.match(line) for line in source):
+                        names.append(plan.name)
+            except OSError:
+                continue
+        if not names:
+            return
+        # Once every task has moved to the history, the plan itself has no checkboxes.
+        if "TASK.md" not in names and Path(cwd, "TASK.md").is_file():
+            names.append("TASK.md")
+        cwd = Path(cwd).resolve()
+        dirs = git_dirs(cwd)
+        if not dirs:
+            return
+        root, common = dirs
+        folder = cwd.relative_to(root)
+        if "\n" in str(folder) or "\r" in str(folder):
+            return  # Git reads one pattern per line.
+        add_excludes(common, {git_pattern(folder / name) for name in names})
+    except Exception:
+        pass  # A failed exclude must not skip the rest of the check.
 
 
 def save_snapshot(path, cwd, mode="w"):
     files, full, asks, done = {}, set(), set(), set()
     latest = latest_ask = float("-inf")
-    for plan in Path(cwd).iterdir():
-        if not PLAN.fullmatch(plan.name) or not plan.is_file():
-            continue
+    for plan in plan_files(cwd):
         modified = plan.stat().st_mtime
         latest = max(latest, modified)
         data = plan.read_bytes()
@@ -212,9 +331,10 @@ def changed_on_disk(event, start, state_dir):
                 for name in files:
                     if time.monotonic() > deadline:
                         return None
-                    if name == ".DS_Store" or PLAN.search(name):
+                    if name == ".DS_Store" or PLAN.fullmatch(name):
                         continue
-                    if os.stat(os.path.join(root, name)).st_mtime > start:
+                    path = os.path.join(root, name)
+                    if os.stat(path).st_mtime > start and not is_note(Path(path)):
                         return True
         finally:
             if alarm:
@@ -226,6 +346,7 @@ def changed_on_disk(event, start, state_dir):
 
 
 def check(event):
+    hide_plan(event["cwd"])
     name = hashlib.sha256(event["session_id"].encode()).hexdigest()
     marker = Path(tempfile.gettempdir(), STATE_DIR_NAME, name)
     snapshot = marker.with_suffix(".json")

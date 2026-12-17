@@ -1,11 +1,13 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -68,6 +70,216 @@ class FinalCheckTest(unittest.TestCase):
         else:
             self.assertIn(AUTO.encode(), output)
             self.assertEqual(json.loads(output), {"decision": "block", "reason": AUTO + reason})
+
+    def git(self, *args):
+        git = shutil.which("git")
+        if not git:
+            self.skipTest("Git not found")
+        if sys.platform == "darwin" and git == "/usr/bin/git" and args[0] == "init":
+            if subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode:
+                self.skipTest("Git requires the command line tools")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        return subprocess.run([git, *args], cwd=self.cwd, env=env, capture_output=True, check=True, timeout=5).stdout
+
+    def assert_hidden(self):
+        self.assertEqual(self.git("status", "--short"), b"")
+        self.assertFalse((self.cwd / ".gitignore").exists())
+
+    def test_hide_plan_on_post_and_stop(self):
+        self.git("init", "--template=")
+        exclude = self.cwd / ".git/info/exclude"
+        self.assertFalse(exclude.exists())
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.post("pwd")
+        self.assert_hidden()
+        self.history.write_text("# History\n- [~] Check this\n", encoding="utf-8")
+        self.stop(permission_mode="plan")
+        self.assert_hidden()
+        (self.cwd / "TASK-ask.md").write_text(ASK_TOP, encoding="utf-8")
+        self.stop(stop_hook_active=True)
+        self.assert_hidden()
+        (self.cwd / "TASK-form.md").write_text(FULL, encoding="utf-8")
+        self.stop()
+        self.assert_hidden()
+        self.assertEqual(exclude.read_text(encoding="utf-8").splitlines(), [
+            "# Codex task list (Claude Mode for Codex)", "/TASK.md", "/HISTORY.md", "/TASK-ask.md", "/TASK-form.md",
+        ])
+
+    def test_hide_empty_plan_next_to_history(self):
+        self.git("init", "--template=")
+        self.task.write_text("# Plan\n\nNo open tasks.\n", encoding="utf-8")
+        self.history.write_text(FULL, encoding="utf-8")
+        self.post("pwd")
+        self.assert_hidden()
+
+    def test_append_excludes_once(self):
+        self.git("init")
+        exclude = self.cwd / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        original = b"# Custom \xff\r\n/TASK.md\r\n*.log"
+        exclude.write_bytes(original)
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.history.write_text(FULL, encoding="utf-8")
+        self.post()
+        self.post()
+        self.assertEqual(exclude.read_bytes(), original + b"\n# Codex task list (Claude Mode for Codex)\n/HISTORY.md\n")
+        self.assert_hidden()
+
+    def test_parallel_hooks_share_exclude(self):
+        self.git("init", "--template=")
+        self.task.write_text(SHORT, encoding="utf-8")
+        sub = self.cwd / "sub"
+        sub.mkdir()
+        (sub / "TASK.md").write_text(FULL, encoding="utf-8")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(final_check.hide_plan, [self.cwd, sub] * 3))
+        self.assert_hidden()
+        lines = (self.cwd / ".git/info/exclude").read_text(encoding="utf-8").splitlines()
+        self.assertCountEqual(lines, ["# Codex task list (Claude Mode for Codex)", "/TASK.md", "/sub/TASK.md"])
+
+    def test_keep_project_files_visible(self):
+        self.git("init", "--template=")
+        (self.cwd / "TASKS.md").write_text(FULL, encoding="utf-8")
+        self.task.write_text("# Tasks\n  - [ ] Indented\n", encoding="utf-8")
+        self.history.write_text("# Changes\nAdded - [x] to the docs\n- [X] Other\n", encoding="utf-8")
+        self.post("pwd")
+        self.assertEqual(self.git("status", "--short").splitlines(), [b"?? HISTORY.md", b"?? TASK.md", b"?? TASKS.md"])
+        self.assertFalse((self.cwd / ".git/info/exclude").exists())
+        with patch.object(final_check, "git_dirs") as dirs:
+            final_check.hide_plan(self.cwd)
+            dirs.assert_not_called()
+
+    def test_exclude_only_in_current_folder(self):
+        self.git("init", "--template=")
+        self.task.write_text(SHORT, encoding="utf-8")
+        root = self.cwd
+        self.cwd = root / "packages/app [1]"
+        self.cwd.mkdir(parents=True)
+        (self.cwd / "TASK.md").write_text(FULL, encoding="utf-8")
+        (self.cwd / "TASK-[fix me].md").write_text(SHORT, encoding="utf-8")
+        (self.cwd / "TASK-cafe\u0301.md").write_text(SHORT, encoding="utf-8")
+        self.post("pwd")
+        self.assertFalse((self.cwd / ".gitignore").exists())
+        self.cwd = root
+        self.assertEqual(self.git("status", "--short").splitlines(), [b"?? TASK.md"])
+        lines = (root / ".git/info/exclude").read_text(encoding="utf-8").splitlines()
+        self.assertIn(r"/packages/app \[1]/TASK-\[fix me].md", lines)
+
+    @unittest.skipIf(os.name == "nt", "Windows forbids these file names")
+    def test_literal_git_wildcards(self):
+        self.git("init", "--template=")
+        (self.cwd / r"TASK-a\*?.md").write_text(SHORT, encoding="utf-8")
+        self.post("pwd")
+        self.assert_hidden()
+        lines = (self.cwd / ".git/info/exclude").read_text(encoding="utf-8").splitlines()
+        self.assertIn(r"/TASK-a\\\*\?.md", lines)
+
+    def test_worktree_uses_common_exclude(self):
+        self.git("init", "--template=")
+        common = self.cwd / ".git"
+        self.cwd = self.tmp / "linked"
+        self.cwd.mkdir()
+        # Older Git versions can't add an orphan worktree to an empty repository.
+        gitdir = common / "worktrees/linked"
+        gitdir.mkdir(parents=True)
+        (gitdir / "HEAD").write_text("ref: refs/heads/linked\n", encoding="utf-8")
+        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+        (gitdir / "gitdir").write_text((self.cwd / ".git").as_posix() + "\n", encoding="utf-8")
+        (self.cwd / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
+        (self.cwd / "TASK.md").write_text(SHORT, encoding="utf-8")
+        self.assertEqual(self.git("status", "--short").splitlines(), [b"?? TASK.md"])
+        self.post("pwd")
+        self.assert_hidden()
+        self.assertIn("/TASK.md", (common / "info/exclude").read_text(encoding="utf-8").splitlines())
+
+    def test_relative_gitdir_without_commondir(self):
+        gitdir = self.tmp / "git data"
+        self.git("init", "--separate-git-dir", str(gitdir), "--template=")
+        (self.cwd / ".git").write_text("gitdir: ../git data\n", encoding="utf-8")
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.post("pwd")
+        self.assert_hidden()
+        self.assertTrue((gitdir / "info/exclude").is_file())
+
+    def test_tracked_plan_stays_tracked(self):
+        self.git("init")
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.git("add", "TASK.md")
+        self.post("pwd")
+        self.assertEqual(self.git("status", "--short").splitlines(), [b"A  TASK.md"])
+        self.assertFalse((self.cwd / ".gitignore").exists())
+
+    def test_plan_outside_git(self):
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.post()
+        self.stop(NO_PLAN + END)
+        self.assertEqual(list(self.cwd.iterdir()), [self.task])
+
+    def test_unwritable_exclude_does_not_skip_check(self):
+        self.git("init", "--template=")
+        (self.cwd / ".git/info/exclude").mkdir(parents=True)
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.post()
+        self.assertTrue(self.snapshot.is_file())
+        self.stop(NO_PLAN + END)
+        self.assertFalse((self.cwd / ".gitignore").exists())
+        with patch.object(final_check, "add_excludes", side_effect=PermissionError) as write:
+            self.assertEqual(self.check_stop(transcript_path=str(self.log)), ARGUE)
+            write.assert_called_once()
+
+    def test_exclude_link_to_gitignore(self):
+        self.git("init", "--template=")
+        ignore = self.cwd / ".gitignore"
+        ignore.write_bytes(b"*.log\n")
+        exclude = self.cwd / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        try:
+            exclude.symlink_to(ignore)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks unavailable")
+        self.task.write_text(SHORT, encoding="utf-8")
+        self.post("pwd")
+        self.assertEqual(ignore.read_bytes(), b"*.log\n")
+
+    def patched(self, *names):
+        command = "\n".join(f"*** Update File: {name}" for name in names)
+        event = dict(tool_name="apply_patch", cwd=str(self.cwd), tool_input={"command": command})
+        with patch.object(final_check, "__file__", str(self.tmp / "settings/hooks/final_check.py")):
+            return final_check.changed_result(event)
+
+    def test_only_codex_notes_are_skipped(self):
+        for name in ("about-me.md", "about-me-history.md", "project-notes/app.md"):
+            with self.subTest(name=name):
+                self.assertFalse(self.patched(self.tmp / "settings" / name))
+                self.assertFalse(self.patched("../settings/" + name))
+                self.assertTrue(self.patched(self.cwd / name))
+                self.assertTrue(self.patched(name))
+                self.assertTrue(self.patched(".codex/" + name))
+        self.assertFalse(self.patched("TASK.md", "../settings/about-me.md", "../settings/project-notes/app.md"))
+        self.assertTrue(self.patched("../settings/about-me.md", "result.py"))
+        self.assertTrue(self.patched("../settings/project-notes/app.txt"))
+        self.assertTrue(self.patched("../settings/project-notes/sub/app.md"))
+
+    def test_notes_through_symlinks(self):
+        home = self.tmp / "settings"
+        home.mkdir()
+        try:
+            (self.cwd / "alias").symlink_to(home, target_is_directory=True)
+            (home / "project-notes").symlink_to(self.cwd, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks unavailable")
+        self.assertFalse(self.patched("alias/about-me.md"))
+        self.assertTrue(self.patched(home / "project-notes/app.md"))
+
+    def test_notes_inside_project_on_disk(self):
+        home = self.cwd / "settings"
+        home.mkdir()
+        (home / "about-me.md").touch()
+        with patch.object(final_check, "__file__", str(home / "hooks/final_check.py")):
+            self.assertEqual(self.check_stop(transcript_path=str(self.log)), ARGUE)
+            (self.cwd / "about-me.md").touch()
+            self.assertEqual(self.check_stop(transcript_path=str(self.log)), NO_PLAN + END)
 
     def test_short_even_with_long_answer(self):
         self.history.write_text(FULL, encoding="utf-8")

@@ -35,7 +35,7 @@ Empty for now. Record their preferences here as they show them: what they accept
 Add an entry when a misunderstanding has been resolved and you know what helped.
 
 - Assess the communication style: describe it and note which approaches helped you understand each other.
-- Record a general pattern with a quote from the user, not a single case. A comment about one screen doesn't belong here; it stays in the project's plan.
+- Record a general pattern with a quote from the user, not a single case. A comment about one screen doesn't belong here; it stays in the plan. A rule for a whole project goes into `~/.codex/project-notes/`; `AGENTS.md` explains how to keep those notes.
 - Don't record passwords, keys, health or financial information, or other people's data.
 - First look for an existing item on the same subject and refine it. Add a new one only if there is none.
 - Keep track of versions so you don't make the same mistake twice. Before an edit, read `~/.codex/about-me-history.md` and add a line there: date · before · after · quote · reason.
