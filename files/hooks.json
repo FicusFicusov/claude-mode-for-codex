@@ -1,0 +1,55 @@
+{
+  "description": "Claude mode for Codex: look first, re-read the rules after compaction, check the work before handing it over",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/printf '%s\\n' 'First open what the user is talking about, and only then answer. If you need to say anything before then, say only that you are looking. Then decide whether this is the short path or the full path: AGENTS.md, “Workflow”.'",
+            "commandWindows": "py -3 \"%USERPROFILE%\\.codex\\hooks\\remind.py\" start",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "^compact$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/printf '%s\\n' 'The chat was compacted. Before you answer, re-read ~/.codex/AGENTS.md, ~/.codex/about-me.md and the plan of this chat. Continue with the open items.'",
+            "commandWindows": "py -3 \"%USERPROFILE%\\.codex\\hooks\\remind.py\" compact",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(apply_patch|Bash|mcp__.*use_figma)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"$HOME/.codex/hooks/final_check.py\"",
+            "commandWindows": "py -3 \"%USERPROFILE%\\.codex\\hooks\\final_check.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"$HOME/.codex/hooks/final_check.py\"",
+            "commandWindows": "py -3 \"%USERPROFILE%\\.codex\\hooks\\final_check.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
