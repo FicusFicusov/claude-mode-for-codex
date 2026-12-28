@@ -21,6 +21,8 @@ Codex will ask for permission to download the kit and to write to its settings f
 
 Settings → **Coding** group → **Hooks** → **User config** → press **Trust** on each of the four.
 
+**Not sure whether to trust them?** Before you press the button, ask Codex: “Read the four hooks from this kit and tell me in plain words what each one runs and what it can change.” Without Trust the rules still work, but the reminders and the final check don't.
+
 If you don't see them, press **Reload hooks** or restart the app. In the terminal version, use `/hooks`.
 
 **3. Start a new chat in any project** and write as usual.
@@ -45,19 +47,24 @@ Then do steps 2 and 3 above.
 | Sounds familiar? | With the kit |
 |---|---|
 | It answers before opening the file you mean | It opens the file or screenshot first |
-| It picks one reading of your message and runs with it | It asks one question, gives options and recommends one |
+| It picks one reading of your message and runs with it | It looks for a second reading first. If the project doesn't settle it, it asks one question with both and recommends one |
+| You say “look at how others do it and make it better”, and it asks how much to change | It looks, decides and shows you the result. It only asks about what you meant |
 | It loses the third of your five requests | It keeps a task list in `TASK.md`, with your own words quoted |
 | It fixes one button and leaves the same problem next to it | It fixes the problem everywhere, plus obvious errors on the way |
+| It builds for the neat example, and your real file breaks it | It names the worst cases before it starts and builds for them: a damaged file, an empty field, an unknown value |
+| It takes the easy way and loses what you liked | It asks itself what you would lose, then fixes the problem where it starts |
 | It invents a new way to do what your project already does | It looks for how your project already does it and reuses that |
 | You repeat the same project rule in every chat | It writes the rule into that project's notes, and every new chat reads them |
+| Its short answer leaves out half of what it found | You get a short answer in the chat and a file with every condition and case it worked through |
 | It says “done” without looking | A hook sends it back to compare the result with your request |
+| It turns a “thanks!” or a typo into a big project | Chat gets a short reply, a small edit gets one line in the task list, and only real tasks take the full path |
 | It forgets how you talk | It keeps notes about you in a file you can read and edit |
 
 It still asks before it commits, publishes, deletes or spends anything.
 
 ## A real example
 
-We gave Codex a tiny shopping-list app with this kit’s rules and one vague complaint:
+We gave Codex a tiny shopping-list app with the first version of this kit’s rules and one vague complaint:
 
 > I was crossing things out in the shop and the milk vanished again, I hate this
 
@@ -94,16 +101,17 @@ Everything goes into your Codex settings folder, usually `~/.codex`.
 | `PostToolUse` | Codex used a tool | Notices that something changed. Keeps the task list out of your commits |
 | `Stop` | Codex is about to finish | Sends it back to check its work. Stays quiet on small edits and while Codex waits for your answer |
 
-The hooks send nothing to the internet and don't change your project's files. If your project uses Git, one hook adds the task list to a private list of files that Git skips, `.git/info/exclude`. That list never leaves your computer. They are short, so read them before you trust them.
+The hooks send nothing to the internet and don't change your project's files. If your project uses Git (a tool that saves versions of your files), one hook adds the task list to a private list of files that Git skips, `.git/info/exclude`. That list never leaves your computer. They are short, so read them before you trust them.
 
 ## Good to know
 
 - **These are instructions, not guarantees.** Codex will still get you wrong sometimes. Tell it, and it writes the lesson down.
 - **You will see `TASK.md` and `HISTORY.md` in your projects.** `TASK.md` is the work still to do, `HISTORY.md` is what's done and checked. The kit keeps both out of your commits by itself and doesn't touch your `.gitignore`. Want to commit them? Look through them first, because they quote your messages, then ask Codex to run `git add -f` on them once.
 - **Project notes stay on your computer,** in the Codex settings folder, so they can't end up in a public repository. Codex may ask for permission to write there.
+- **Your personal details stay out of your repositories.** The rules tell Codex to check every commit and push for them. Look through important commits yourself too.
 - **It is slower on big tasks.** Codex thinks and checks more, so it also uses more of your limit.
 - **You may see the summary twice.** The second one comes after the check. Read the last one.
-- **Your model and other settings stay yours.** The kit doesn't touch `config.toml`.
+- **Your model and other settings stay yours.** The kit doesn't touch `config.toml`, the file where Codex keeps them.
 - **Tested on a Mac** with GPT-6.3-Astra at `max` reasoning. Windows support is written but not tested yet. If you try it, please [open an issue](https://github.com/FicusFicusov/claude-mode-for-codex/issues).
 - **The final check needs Python 3.9 or newer.** Codex looks for it during the installation and tells you if it is missing.
 - **The rules are in English; your chat doesn't have to be.** Codex answers in your language.

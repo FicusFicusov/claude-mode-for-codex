@@ -21,7 +21,8 @@ NO_PLAN = "The plan has no entry for this task: decide whether it takes the shor
 END = (
     "You are at the end of the path: AGENTS.md, “Workflow”, steps 8 and 9. Check the result against the user's "
     "message and against “Understood” and “Keep” in the plan. Compare anything new with how the project already "
-    "handles the same task. Then look for what you haven't checked yet: non-obvious cases, scenarios and details. "
+    "handles the same task. If you committed or pushed anything, make sure it contains none of the user's personal "
+    "information. Then look for what you haven't checked yet: non-obvious cases, scenarios and details. "
     "Fix what you find within the request, and say honestly what you didn't verify. If a misunderstanding was "
     "cleared up in this chat and the lesson isn't in ~/.codex/about-me.md yet, write it there. If the user stated "
     "a rule for the whole project and it isn't in ~/.codex/project-notes yet, write that down too. Then send the "
